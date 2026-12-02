@@ -18,6 +18,11 @@
     --ok:#4cc27a;--ok-soft:#12301e;--err:#ff8a80;--err-soft:#3a1714;--warn:#f1c24d;--warn-soft:#352a0b;
   }
 }
+/* Split orders theme */
+body:has(#s2.split:not([hidden])){--brand:#2E5A88;--brand-ink:#fff;--brand-soft:#e4ecf5}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]) body:has(#s2.split:not([hidden])){--brand:#8db4dc;--brand-ink:#0c1a29;--brand-soft:#1a2c40}
+}
 *{box-sizing:border-box}
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
@@ -79,6 +84,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .tab{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:9px 12px;color:var(--muted)}
 .tab.on{color:var(--brand);border-bottom-color:var(--brand)}
 .tab .ct{font-weight:500;margin-left:4px;opacity:.8}
+.groups{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 16px}
+.group{font-size:15px;padding:11px 20px}
+.group.on{background:var(--brand);border-color:var(--brand);color:var(--brand-ink)}
+.group .ct{font-weight:500;margin-left:6px;opacity:.8}
 .bar{display:flex;gap:10px;align-items:center;margin:12px 0;flex-wrap:wrap}
 .bar input[type=text]{max-width:280px;margin:0}
 .bar .sp{flex:1}
@@ -91,6 +100,15 @@ th{position:sticky;top:0;background:var(--brand-soft);color:var(--ink);font-weig
 tr:last-child td{border-bottom:0}
 .note{color:var(--muted);font-size:12px;margin-top:8px}
 .tag-ok{color:var(--ok);font-weight:600}.tag-bad{color:var(--err);font-weight:600}.tag-warn{color:var(--warn);font-weight:600}
+.tbl td.qty{color:#16202e;font-variant-numeric:tabular-nums;border-bottom-color:rgba(255,255,255,.6)}
+.tbl td.qty-none{color:#8a2d1c;font-weight:600}
+.legend{display:flex;align-items:center;gap:8px 22px;flex-wrap:wrap;margin:0 0 12px;font-size:12.5px;color:var(--muted)}
+.legend b{color:var(--ink)}
+.legend .key{display:flex;align-items:center;gap:7px}
+.legend .sw{width:22px;height:14px;border-radius:3px;border:1px solid rgba(0,0,0,.12)}
+.legend .scale{width:270px;max-width:100%}
+.legend .ramp{height:14px;border-radius:3px;border:1px solid rgba(0,0,0,.12)}
+.legend .ticks{display:flex;justify-content:space-between;margin-top:2px;font-size:11.5px}
 .row-unfulfilled td{background:#fff0db;color:#16202e}
 .manual-files{margin-top:16px}.manual-files summary{cursor:pointer;font-weight:600;padding:10px 0}.manual-files .grid{margin-top:8px}
 .source-drop{margin-top:16px;padding:24px}.source-drop:focus-visible{outline:2px solid var(--brand)}
@@ -197,6 +215,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
     <button id="dl-switch-c">Switch file (.csv)</button>
     <button id="dl-all">Full report (.xlsx)</button>
   </div>
+  <div class="groups" id="groups" role="tablist" aria-label="Order type"></div>
   <div class="cards" id="cards"></div>
   <div class="chips" id="chips"></div>
   <div class="tabs" id="tabs" role="tablist"></div>
@@ -207,6 +226,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
     <span class="sp"></span>
     <button id="dl-tab">Download this tab (.xlsx)</button>
   </div>
+  <div class="legend" id="legend" hidden></div>
   <div class="tbl"><table id="tbl"></table></div>
   <div class="note" id="tabnote"></div>
 </section>
@@ -308,6 +328,20 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const norm=h=>String(h==null?'':h).toLowerCase().replace(/[^a-z0-9#]+/g,' ').trim();
+/* Heat map for available quantity: no stock has its own colour, then low -> middle -> high. */
+const HEAT={none:'F6CFC7',noneInk:'8A2D1C',teal:['F9DC8F','CDE7DC','3FA592'],blue:['F9DC8F','D3E1EF','7BA3CC']};
+function heatScale(t){
+  const q=t.rows.flatMap(r=>r.slice(t.qtyFrom)).filter(v=>v>=1).sort((a,b)=>a-b);
+  // The middle colour sits on the median so a few very large quantities do not wash out the rest.
+  const mid=Math.max(2,q[q.length>>1]||0);
+  return [1,mid,Math.max(mid+1,q[q.length-1]||0)];
+}
+function heatColour(scale,stops,v){
+  if(v<1)return '#'+HEAT.none;
+  const i=v<scale[1]?0:1,p=Math.min(1,(v-scale[i])/(scale[i+1]-scale[i]));
+  const ch=(hex,k)=>parseInt(hex.substr(k*2,2),16);
+  return 'rgb('+[0,1,2].map(k=>Math.round(ch(stops[i],k)+(ch(stops[i+1],k)-ch(stops[i],k))*p)).join(',')+')';
+}
 const tick=()=>new Promise(r=>setTimeout(r,15));
 if(window.Papa) Papa.LocalChunkSize=1024*1024*32;
 
@@ -316,7 +350,7 @@ const SPEC={
   sales:{enc:'windows-1252',req:{
     soc:['Sale Order Code'],soic:['Sale Order Item Code'],disp:['Display Order Code'],
     sku:['Item SKU Code'],state:['Shipping Address State']},
-    optional:{oldFac:['Facility','Old Facility','Current Facility'],lineStatus:['Sale Order Item Status','Line Status','Item Status'],combination:['Combination Description']}},
+    optional:{oldFac:['Facility','Old Facility','Current Facility'],lineStatus:['Sale Order Item Status','Line Status','Item Status'],combination:['Combination Description'],name:['Item Type Name','SKU Name']}},
   unf:{enc:'UTF-8',req:{order:['Order #','Order'],created:['Created'],status:['Status']}},
   inv:{enc:'UTF-8',req:{fac:['Facility'],sku:['Item SkuCode','Item SKU Code'],qty:['Inventory']}},
   master:{req:{fac:['Facility'],state:['Assigned State'],pref:['Preference']}}
@@ -433,6 +467,22 @@ function dateRange(key){
 const inRange=(d,r)=>d&&(!r.from||d>=r.from)&&(!r.to||d<=r.to);
 const busy=m=>{$('#busy').textContent=m;return tick();};
 
+/* ---------- split suggestion ---------- */
+const isUnfull=s=>/^(unfulfilled|unfulfillable)$/i.test(String(s).trim());
+/* Fulfillable items stay where they are. Each Unfulfillable item moves to the best other facility with stock,
+   using one facility for all of them when possible. Reduces stock. */
+function splitOrder(lines,stock,facsFor,minQty){
+  const moving=lines.filter(l=>isUnfull(l.lineStatus)),units=new Map();
+  for(const l of moving)units.set(l.sku,(units.get(l.sku)||0)+1);
+  const options=l=>facsFor(l).filter(f=>f!==l.oldFac.toUpperCase()&&stock.get(f+'|'+l.sku)>=minQty);
+  const together=moving.length?options(moving[0]).find(f=>moving.every(l=>options(l).includes(f)&&stock.get(f+'|'+l.sku)>=units.get(l.sku))):'';
+  return lines.map(l=>{
+    const unfull=isUnfull(l.lineStatus),to=unfull?together||options(l)[0]||'':'';
+    if(to)stock.set(to+'|'+l.sku,stock.get(to+'|'+l.sku)-1);
+    return {l,unfull,to};
+  });
+}
+
 /* ---------- the allocation ---------- */
 async function run(){
   const cfg={
@@ -495,7 +545,7 @@ async function run(){
   const sales=await parseCsv(files.sales.file,SPEC.sales.enc,r=>({
     soc:clean(r[SM.soc]),soic:clean(r[SM.soic]),disp:clean(r[SM.disp]),
     sku:code(r[SM.sku]),state:stripPre(clean(r[SM.state])).toUpperCase(),
-    combination:SM.combination?clean(r[SM.combination]):'',
+    combination:SM.combination?clean(r[SM.combination]):'',name:SM.name?clean(r[SM.name]):'',
     oldFac:SM.oldFac?stripPre(clean(r[SM.oldFac])):'',lineStatus:SM.lineStatus?clean(r[SM.lineStatus]):'',
     dv:rSales?parseDate(r[rSales.col]):null}));
   let sNoMatch=0,sOutRange=0,sBadDate=0,sDup=0,sBlankItem=0,dispDiff=0;
@@ -620,14 +670,48 @@ async function run(){
     if(r.fac){const k=r.fac+'|'+l.sku;availableByItem.set(k,availableByItem.get(k)-1);}
   }
   const itemNote='One row per sale order item with its item code and SKU; Line status comes from Sales Order. Orders are allocated together, oldest first. Each facility column shows stock available for that SKU before this item is allocated (0 if none). Each allocated item reduces its new facility stock by 1 for subsequent rows; unallocated items do not consume stock. For example, 2 units show 2, then 1, then 0. Filters preserve these balances. All Inventory Snapshot facilities are included, even those outside the master.';
-  const tabOrders={key:'orders',title:'Order allocation',name:'Order Allocation',
+  const tabOrders={key:'orders',title:'Order allocation',name:'Order Allocation',qtyFrom:13,stops:HEAT.teal,
     cols:['Sale Order Code','Display Order Code','Sale Order Item Code','Created','State','SKU','Combination Description','Units','Old facility','New facility','Preference rank','Allocation status','Line status',...warehouses.map(f=>nm(f)+' (available)')],rows:itemRows,
     note:itemNote};
-  const stockRows=[];
-  for(const [k,op] of opening){const [f,s]=k.split('|');const rem=stock.get(k);stockRows.push([nm(f),s,op,op-rem,rem]);}
-  stockRows.sort((a,b)=>b[3]-a[3]||(a[0]<b[0]?-1:1));
-  const tabStock={key:'stock',title:'Stock left',name:'Stock Left',cols:['Facility','SKU','Opening','Allocated','Remaining'],rows:stockRows,
-    note:'Sorted with the most allocated first. Only facility and SKU pairs with opening stock of at least 1 are listed.'};
+  /* Split suggestions use only the stock left after the whole-order allocation above. */
+  const splitStock=new Map(stock),splitAvailable=new Map(stock),splitRows=[],splitSwitch=[],splitPerFac=new Map();
+  let splitScope=0,splitOrders=0,splitKept=0,splitStuck=0;
+  const facsFor=l=>(skuFacs.get(l.sku)||[]).map(f=>({f,p:prefMap.has(l.state+'|'+f)?prefMap.get(l.state+'|'+f):999999}))
+    .filter(c=>cfg.unmapped!=='skip'||c.p!==999999).sort((a,b)=>a.p-b.p||(a.f<b.f?-1:a.f>b.f?1:0)).map(c=>c.f);
+  if(SM.oldFac&&SM.lineStatus)for(const r of results){
+    if(r.fac)continue;
+    const split=splitOrder(r.o.lines,splitStock,facsFor,Math.max(1,cfg.minInv));
+    splitScope++;
+    if(split.some(x=>x.to))splitOrders++;
+    for(const {l,unfull,to} of split){
+      splitRows.push([outCode(l.soc),outCode(l.disp),l.name,l.sku,
+        unfull?'Unfulfillable':/^fulfillable$/i.test(l.lineStatus)?'Fulfillable':l.lineStatus,l.oldFac,unfull?(to?nm(to):''):l.oldFac,
+        unfull?(to?'Move to '+nm(to):'No other facility available'):'Keep at '+l.oldFac,outCode(l.soic),
+        ...warehouses.map(f=>Math.max(0,splitAvailable.get(f+'|'+l.sku)||0))]);
+      if(!unfull)splitKept++;else if(!to)splitStuck++;
+      if(to){
+        const k=to+'|'+l.sku;splitAvailable.set(k,splitAvailable.get(k)-1);
+        splitSwitch.push([nm(to),outCode(l.soc),outCode(l.soic)]);
+        splitPerFac.set(to,(splitPerFac.get(to)||0)+1);
+      }
+    }
+  }
+  const splitFixed=['Order id','Display Order Code','Name','SKU','SKU status','Old facility','New facility','Suggestion','Sale Order Item Code'];
+  const tabSplit={key:'split',title:'Order allocation',name:'Split Order Allocation',qtyFrom:splitFixed.length,stops:HEAT.blue,
+    cols:[...splitFixed,...warehouses.map(f=>nm(f)+' (available)')],rows:splitRows,
+    note:!(SM.oldFac&&SM.lineStatus)?'Split suggestions need the Facility and Sale Order Item Status columns in Sales Order.'
+      :'Orders that no single facility could take in full, matched SKU by SKU. Fulfillable items stay at the old facility; each Unfulfillable item moves to the best other facility with stock (state preference, oldest order first). Available quantity is what remains after the Unfulfillable orders tab and the earlier rows here.'};
+  const stockTab=(key,from,left,note)=>{
+    const rows=[];
+    for(const [k,op] of from){if(op<1)continue;const [f,s]=k.split('|');const rem=left.get(k);rows.push([nm(f),s,op,op-rem,rem]);}
+    rows.sort((a,b)=>b[3]-a[3]||(a[0]<b[0]?-1:1));
+    return {key,title:'Stock left',name:'Stock Left',cols:['Facility','SKU','Opening','Allocated','Remaining'],rows,
+      note:'Sorted with the most allocated first. Only facility and SKU pairs with opening stock of at least 1 are listed.'+note};
+  };
+  const tabStock=stockTab('stock',opening,stock,''),stockRows=tabStock.rows;
+  const tabSplitStock=stockTab('split-stock',stock,splitStock,' Opening here is the stock left after the Unfulfillable orders tab.');
+  const tabSplitSwitch={...tabSwitch,key:'split-switch',rows:splitSwitch,
+    note:'This is the file to upload for split orders: only the Unfulfillable items that move, with their new facility. Items that stay are not listed. No order here is also in the Unfulfillable orders Switch file.'};
 
   /* checks */
   const L=(n)=>n.toLocaleString();
@@ -655,6 +739,7 @@ async function run(){
   addCheck('Unallocated: SKU missing from inventory file',L(failNoSku),failNoSku?'Check that Item SKU Code in Sales matches Item SkuCode in the inventory file':'',failNoSku?'bad':'');
   addCheck('Unallocated: stock taken by earlier orders',L(failRanOut),failRanOut?'Opening stock existed but older orders used it. Expected behaviour.':'');
   addCheck('Unallocated: split across facilities',L(failSplit),failSplit?'Each SKU has stock, but no single facility holds the whole order.':'',failSplit?'warn':'');
+  addCheck('Unallocated orders that can be split',L(splitOrders),splitOrders?'See the Split orders tab':'');
   addCheck('Unallocated: below the quantity needed',L(failBelowMin),failBelowMin?'Raise stock, or lower Min inventory if it is set above 1.':'',failBelowMin?'warn':'');
   if(failState)addCheck('Unallocated: state not in master',L(failState),'Setting is "Leave unallocated". Switch to alphabetical to allocate these.','warn');
   const sv=[...skuNeverInInv];
@@ -664,8 +749,23 @@ async function run(){
   const tabChecks={key:'checks',title:'Data checks',name:'Data Checks',cols:['Check','Result','Detail'],rows:checks.map(c=>[c[0],c[1],c[2]]),
     levels:checks.map(c=>c[3]),note:''};
 
-  window.__R={cfg,tabs:[tabSwitch,tabOrders,tabStock,tabChecks],
-    summary:{inScope:orders.length,allocated,notAlloc:orders.length-allocated,items:switchRows.length,perFac,facName}};
+  const splitChecks=[
+    ['Orders to split',L(splitScope),'Not allocated in full in the Unfulfillable orders tab',''],
+    ['Orders with at least one item moved',L(splitOrders),'',''],
+    ['Orders that cannot be split',L(splitScope-splitOrders),'No other facility has stock for any Unfulfillable item',splitScope>splitOrders?'warn':''],
+    ['Items moved to another facility',L(splitSwitch.length),'Listed in the Switch file',''],
+    ['Items kept at the old facility',L(splitKept),'Not Unfulfillable in Sales Order, so no change',''],
+    ['Unfulfillable items with no other facility',L(splitStuck),'',splitStuck?'warn':'']];
+  if(!(SM.oldFac&&SM.lineStatus))splitChecks.unshift(['Sales Order columns missing','Cannot split','Include Facility and Sale Order Item Status in Sales Order.','bad']);
+  const tabSplitChecks={...tabChecks,key:'split-checks',rows:splitChecks.map(c=>c.slice(0,3)),levels:splitChecks.map(c=>c[3])};
+
+  for(const t of [tabOrders,tabSplit])t.heat=heatScale(t);
+  const groups=[
+    {title:'Unfulfillable orders',file:'',count:orders.length,tabs:[tabSwitch,tabOrders,tabStock,tabChecks],perFac,unit:'',
+      cards:[['Orders in scope',orders.length,''],['Orders allocated',allocated,'good'],['Orders not allocated',orders.length-allocated,orders.length-allocated?'bad':''],['Item lines to switch',switchRows.length,'']]},
+    {title:'Split orders',split:true,file:'Split Orders - ',count:splitScope,tabs:[tabSplitSwitch,tabSplit,tabSplitStock,tabSplitChecks],perFac:splitPerFac,unit:' items',
+      cards:[['Orders to split',splitScope,''],['Orders split',splitOrders,'good'],['Orders that cannot be split',splitScope-splitOrders,splitScope>splitOrders?'bad':''],['Item lines to switch',splitSwitch.length,'']]}];
+  window.__R={groups,group:groups[0],tabs:groups[0].tabs,facName};
   await busy('');
 }
 function fmtR(r){const f=d=>d?fmt(d).slice(0,10):'...';return `${r.col}: ${f(r.from)} to ${f(r.to)}`;}
@@ -708,18 +808,22 @@ function filteredIndices(t){
   });
 }
 function showResults(){
-  const R=window.__R,S=R.summary;
-  tableStates.clear();renderedTable=null;$('#search').value='';
+  tableStates.clear();
   $('#s1').hidden=true;$('#s2').hidden=false;$('#st1').classList.remove('on');$('#st2').classList.add('on');
-  $('#cards').innerHTML=[
-    ['Orders in scope',S.inScope,''],['Orders allocated',S.allocated,'good'],['Orders not allocated',S.notAlloc,S.notAlloc?'bad':''],['Item lines to switch',S.items,'']
-  ].map(([l,n,c])=>`<div class="stat ${c}"><div class="n">${n.toLocaleString()}</div><div class="l">${l}</div></div>`).join('');
-  const top=[...S.perFac.entries()].sort((a,b)=>b[1]-a[1]);
-  $('#chips').innerHTML=top.map(([f,c])=>`<span class="chip">${esc(S.facName.get(f)||f)}: ${c}</span>`).join('');
+  showGroup(0);window.scrollTo(0,0);
+}
+function showGroup(g){
+  const R=window.__R,G=R.group=R.groups[g];R.tabs=G.tabs;
+  $('#s2').classList.toggle('split',!!G.split);
+  $('#groups').innerHTML=R.groups.map((x,i)=>`<button class="group${i===g?' on':''}" role="tab" aria-selected="${i===g}" data-i="${i}">${esc(x.title)}<span class="ct">${x.count.toLocaleString()}</span></button>`).join('');
+  $('#cards').innerHTML=G.cards.map(([l,n,c])=>`<div class="stat ${c}"><div class="n">${n.toLocaleString()}</div><div class="l">${l}</div></div>`).join('');
+  const top=[...G.perFac.entries()].sort((a,b)=>b[1]-a[1]);
+  $('#chips').innerHTML=top.map(([f,c])=>`<span class="chip">${esc(R.facName.get(f)||f)}: ${c}${G.unit}</span>`).join('');
   $('#tabs').innerHTML=R.tabs.map((t,i)=>`<button class="tab" role="tab" data-i="${i}">${esc(t.title)}<span class="ct">${t.rows.length.toLocaleString()}</span></button>`).join('');
   document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{active=+b.dataset.i;$('#search').value=tableState(R.tabs[active]).query;renderTable();}));
-  active=0;renderTable();window.scrollTo(0,0);
+  active=0;renderedTable=null;$('#search').value=tableState(R.tabs[0]).query;renderTable();
 }
+$('#groups').addEventListener('click',e=>{const b=e.target.closest('.group');if(b)showGroup(+b.dataset.i);});
 function renderTable(){
   const R=window.__R,t=R.tabs[active];
   document.querySelectorAll('.tab').forEach((b,i)=>b.classList.toggle('on',i===active));
@@ -739,10 +843,17 @@ function renderTable(){
   $('#tbl').querySelector('tbody').innerHTML=
     shown.map(i=>{
       const lv=t.levels?t.levels[i]:'';
-      const unfulfilled=lineStatusCol>=0&&/^(unfulfilled|unfulfillable)$/i.test(String(t.rows[i][lineStatusCol]).trim());
+      const unfulfilled=lineStatusCol>=0&&isUnfull(t.rows[i][lineStatusCol]);
       return (unfulfilled?'<tr class="row-unfulfilled">':'<tr>')+t.rows[i].map((c,j)=>{
-        const cls=(lv&&j===1)?(lv==='bad'?' class="tag-bad"':' class="tag-warn"'):'';
+        const cls=(lv&&j===1)?(lv==='bad'?' class="tag-bad"':' class="tag-warn"'):j>=t.qtyFrom?` class="qty${c<1?' qty-none':''}" style="background:${heatColour(t.heat,t.stops,c)}"`:'';
         return `<td${cls}>${esc(c)}</td>`;}).join('')+'</tr>';}).join('')||`<tr><td colspan="${t.cols.length}">No matching rows.</td></tr>`;
+  $('#legend').hidden=!t.heat;
+  if(t.heat){
+    const n=t.heat.map(v=>v.toLocaleString());
+    $('#legend').innerHTML=`<b>Available quantity</b><span class="key"><span class="sw" style="background:#${HEAT.none}"></span>0 = no stock</span>`+
+      `<div class="scale"><div class="ramp" style="background:linear-gradient(90deg,${t.stops.map(c=>'#'+c).join(',')})"></div><div class="ticks"><span>${n[0]} low</span><span>${n[1]} middle</span><span>${n[2]} high</span></div></div>`+
+      (lineStatusCol>=0?'<span class="key"><span class="sw" style="background:#fff0db"></span>Unfulfillable item (row)</span>':'');
+  }
   $('#rowinfo').textContent=`Showing ${shown.length.toLocaleString()} of ${idx.length.toLocaleString()} matching rows (${t.rows.length.toLocaleString()} total)${idx.length>500?' — tab download includes all matches':''}`;
   const hasFilters=!!state.query||Object.values(state.filters).some(Boolean);
   $('#clear-filters').disabled=!hasFilters;
@@ -766,21 +877,42 @@ $('#clear-filters').addEventListener('click',()=>{
 
 /* ---------- downloads ---------- */
 function dl(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1500);}
+/* The bundled SheetJS cannot write conditional formatting, so add the rules to the finished workbook. */
+function addQtyColours(data,sheets){
+  if(!sheets.some(s=>s.heat&&s.rows.length))return data;
+  const zip=XLSX.CFB.read(new Uint8Array(data),{type:'array'});
+  const edit=(path,from,to)=>{
+    const e=XLSX.CFB.find(zip,path),xml=new TextDecoder().decode(new Uint8Array(e.content));
+    if(!from.test(xml))throw new Error('Could not add colours to the Excel file');
+    e.content=new TextEncoder().encode(xml.replace(from,to));e.size=e.content.length;
+  };
+  edit('/xl/styles.xml',/<dxfs[^>]*\/>/,`<dxfs count="1"><dxf><font><b/><color rgb="FF${HEAT.noneInk}"/></font><fill><patternFill><bgColor rgb="FF${HEAT.none}"/></patternFill></fill></dxf></dxfs>`);
+  sheets.forEach((s,i)=>{
+    if(!s.heat||!s.rows.length)return;
+    const ref=XLSX.utils.encode_range({s:{r:1,c:s.qtyFrom},e:{r:s.rows.length,c:s.cols.length-1}});
+    edit(`/xl/worksheets/sheet${i+1}.xml`,/<autoFilter[^>]*\/>/,m=>m+`<conditionalFormatting sqref="${ref}"><cfRule type="cellIs" dxfId="0" priority="1" stopIfTrue="1" operator="lessThan"><formula>1</formula></cfRule>`+
+      `<cfRule type="colorScale" priority="2"><colorScale>${s.heat.map(v=>`<cfvo type="num" val="${v}"/>`).join('')}${s.stops.map(c=>`<color rgb="FF${c}"/>`).join('')}</colorScale></cfRule></conditionalFormatting>`);
+  });
+  return new Uint8Array(XLSX.CFB.write(zip,{fileType:'zip',type:'array'}));
+}
 function xlsxBlob(sheets){
+  const hm=sheets.find(s=>s.heat&&s.rows.length);
+  if(hm)sheets=[...sheets,{name:'Colour Legend',cols:['Meaning','Available quantity'],qtyFrom:1,heat:hm.heat,stops:hm.stops,
+    rows:[['No stock',0],['Low',hm.heat[0]],['Middle',hm.heat[1]],['High',hm.heat[2]]]}];
   const wb=XLSX.utils.book_new();
   for(const s of sheets){
     const sheet=XLSX.utils.aoa_to_sheet([s.cols,...s.rows]);
     if(sheet['!ref'])sheet['!autofilter']={ref:sheet['!ref']};
     XLSX.utils.book_append_sheet(wb,sheet,s.name.slice(0,31));
   }
-  return new Blob([XLSX.write(wb,{bookType:'xlsx',type:'array'})],{type:'application/octet-stream'});
+  return new Blob([addQtyColours(XLSX.write(wb,{bookType:'xlsx',type:'array'}),sheets)],{type:'application/octet-stream'});
 }
 const stamp=()=>{const d=new Date();return `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;};
-$('#dl-switch-x').addEventListener('click',()=>{const t=window.__R.tabs[0];dl(xlsxBlob([t]),`Switch Sale Order Item Facility_${stamp()}.xlsx`);});
+$('#dl-switch-x').addEventListener('click',()=>{const t=window.__R.tabs[0];dl(xlsxBlob([t]),`${window.__R.group.file}Switch Sale Order Item Facility_${stamp()}.xlsx`);});
 $('#dl-switch-c').addEventListener('click',()=>{const t=window.__R.tabs[0];
-  dl(new Blob(['﻿'+Papa.unparse({fields:t.cols,data:t.rows})],{type:'text/csv;charset=utf-8'}),`Switch Sale Order Item Facility_${stamp()}.csv`);});
-$('#dl-all').addEventListener('click',()=>dl(xlsxBlob(window.__R.tabs),`Facility Allocation Report_${stamp()}.xlsx`));
-$('#dl-tab').addEventListener('click',()=>{const t=window.__R.tabs[active],filtered={...t,rows:filteredIndices(t).map(i=>t.rows[i])};dl(xlsxBlob([filtered]),`${t.name}_${stamp()}.xlsx`);});
+  dl(new Blob(['﻿'+Papa.unparse({fields:t.cols,data:t.rows})],{type:'text/csv;charset=utf-8'}),`${window.__R.group.file}Switch Sale Order Item Facility_${stamp()}.csv`);});
+$('#dl-all').addEventListener('click',()=>dl(xlsxBlob(window.__R.tabs),`${window.__R.group.file}Facility Allocation Report_${stamp()}.xlsx`));
+$('#dl-tab').addEventListener('click',()=>{const t=window.__R.tabs[active],filtered={...t,rows:filteredIndices(t).map(i=>t.rows[i])};dl(xlsxBlob([filtered]),`${window.__R.group.file}${t.name}_${stamp()}.xlsx`);});
 $('#back').addEventListener('click',()=>{$('#s2').hidden=true;$('#s1').hidden=false;$('#st2').classList.remove('on');$('#st1').classList.add('on');});
 
 /* ---------- folder loading ---------- */
@@ -812,8 +944,10 @@ $('#openSettings').addEventListener('click',()=>$('#settingsDialog').showModal()
 $('#closeSettings').addEventListener('click',()=>$('#settingsDialog').close());
 loadAppSettings();
 
-function idb(){return new Promise((res,rej)=>{let r;try{r=indexedDB.open('fsa',1);}catch(e){return rej(e);}
-  r.onupgradeneeded=()=>r.result.createObjectStore('h');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
+/* The browser can leave folder requests unanswered, so never wait on one forever. */
+const limit=(p,ms=8000)=>{let t;return Promise.race([p,new Promise((_,rej)=>{t=setTimeout(()=>rej(new Error('the browser did not respond. Use Browse files instead.')),ms);})]).finally(()=>clearTimeout(t));};
+function idb(){return limit(new Promise((res,rej)=>{let r;try{r=indexedDB.open('fsa',1);}catch(e){return rej(e);}
+  r.onupgradeneeded=()=>r.result.createObjectStore('h');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);}));}
 async function idbPut(v){let db;try{db=await idb();await new Promise((res,rej)=>{const t=db.transaction('h','readwrite');t.objectStore('h').put(v,'dir');t.oncomplete=res;t.onerror=t.onabort=()=>rej(t.error);});return true;}catch(e){return false;}finally{if(db)db.close();}}
 async function idbGet(){let db;try{db=await idb();return await new Promise((res)=>{const t=db.transaction('h','readonly');const q=t.objectStore('h').get('dir');q.onsuccess=()=>res(q.result||null);q.onerror=()=>res(null);});}catch(e){return null;}finally{if(db)db.close();}}
 async function idbDel(){const db=await idb();try{await new Promise((res,rej)=>{const t=db.transaction('h','readwrite');t.objectStore('h').delete('dir');t.oncomplete=res;t.onerror=t.onabort=()=>rej(t.error);});}finally{db.close();}}
@@ -837,6 +971,7 @@ function updateSourceControls(){
   $('#sourceDrop').setAttribute('aria-disabled',String(busy));
   $('#run').disabled=busy||!(files.sales&&files.unf&&files.inv&&files.master);
 }
+/* Buttons are locked only while files are being read, never while waiting for a browser prompt. */
 async function withSource(task){
   if(sourceBusy||allocationBusy)return;
   sourceBusy=true;updateSourceControls();
@@ -853,7 +988,7 @@ async function loadIndividual(key,file){
   await withSource(async()=>{await onFile(key,file);fstat('Individual file updated. Run allocation when all four reports are ready.','');});
 }
 
-function pickBest(list,key){
+function matchingFiles(list,key){
   const pat=($('#p-'+key).value||'').trim().toLowerCase();
   const ok=list.filter(f=>{
     const n=f.name.toLowerCase();
@@ -861,15 +996,12 @@ function pickBest(list,key){
     if(!EXT[key].some(e=>n.endsWith(e)))return false;
     return !pat||n.includes(pat);
   });
-  if(!ok.length)return null;
-  ok.sort((a,b)=>(b.lastModified||0)-(a.lastModified||0));
-  return ok[0];
+  return ok.sort((a,b)=>(b.lastModified||0)-(a.lastModified||0));
 }
 async function loadFromList(list,autoRun,replace=true){
   if(replace)clearLoadedFiles();
-  const found={};
-  for(const k of PKEYS){const f=pickBest(list,k);if(f)found[k]=f;}
-  for(const k of PKEYS)if(found[k])await onFile(k,found[k]);
+  // Several files can match a name (e.g. two "inventory" exports): use the newest one that has the right columns.
+  for(const k of PKEYS)for(const f of matchingFiles(list,k)){await onFile(k,f);if(files[k])break;}
   const missing=PKEYS.filter(k=>!files[k]).map(k=>LABEL[k]);
   if(missing.length){
     fstat('Reports still needed: '+missing.join(', ')+'. Browse or drop these files, or check filename matching in Settings.','err');
@@ -887,20 +1019,23 @@ async function useHandle(h,autoRun){
   dirHandle=h;folderLabel=h.name;
   showSavedFolder();$('#reloadFolder').textContent='Reload and run';fstat('Reading current files from '+h.name+' ...');
   clearLoadedFiles();
-  await loadFromList(await filesFromHandle(h),autoRun);
+  await loadFromList(await limit(filesFromHandle(h),20000),autoRun);
 }
+let picking=false;
 async function chooseFolder(){
+  if(picking)return;
   if(window.showDirectoryPicker){
     let h;
+    picking=true;
     try{
       h=await window.showDirectoryPicker({id:'fsa',mode:'read',...(dirHandle?{startIn:dirHandle}:{})});
     }catch(e){
       if(e&&e.name==='AbortError')return;
       fstat('Choose the folder below. This browser may require you to choose it again next time.','');
-    }
+    }finally{picking=false;}
     if(h){
       const saved=await idbPut(h);rememberFolderName(h.name,saved?'handle':'manual');
-      await useHandle(h,true);
+      await withSource(()=>useHandle(h,true));
       if(!saved)fstat('Folder loaded for this session. Browser storage could not save its connection; browse to it again next time.','err');
       return;
     }
@@ -910,15 +1045,19 @@ async function chooseFolder(){
 async function reloadSavedFolder(){
   if(!dirHandle){await chooseFolder();return;}
   // Request access directly from the button click, preserving the user gesture.
-  const permission=dirHandle.requestPermission?await dirHandle.requestPermission({mode:'read'}):'granted';
+  const h=dirHandle;
+  fstat('Waiting for the browser to allow access to '+h.name+'. If no prompt appears, use Browse files.','');
+  let permission='prompt';
+  try{permission=h.requestPermission?await h.requestPermission({mode:'read'}):'granted';}catch(e){}
+  if(dirHandle!==h||sourceBusy||allocationBusy)return;
   if(permission!=='granted'){
     $('#reloadFolder').textContent='Reconnect folder';
-    fstat('Your folder is still remembered. Click Reconnect folder to allow access.','err');return;
+    fstat('Your folder is still remembered. Click Reconnect folder to allow access, or use Browse files.','err');return;
   }
-  await useHandle(dirHandle,true);
+  await withSource(()=>useHandle(h,true));
 }
-$('#pickFolder').addEventListener('click',()=>withSource(()=>dirHandle?reloadSavedFolder():chooseFolder()));
-$('#changeFolder').addEventListener('click',()=>withSource(chooseFolder));
+$('#pickFolder').addEventListener('click',()=>dirHandle?reloadSavedFolder():chooseFolder());
+$('#changeFolder').addEventListener('click',chooseFolder);
 $('#folderInput').addEventListener('change',()=>withSource(async()=>{
   const list=[...$('#folderInput').files];
   if(!list.length)return;
@@ -929,7 +1068,7 @@ $('#folderInput').addEventListener('change',()=>withSource(async()=>{
   await loadFromList(list,true);
   if(PKEYS.every(k=>files[k]))fstat('Reports loaded. This browser requires Browse folder again next time to read updated files.','');
 }));
-$('#reloadFolder').addEventListener('click',()=>withSource(reloadSavedFolder));
+$('#reloadFolder').addEventListener('click',reloadSavedFolder);
 $('#forgetFolder').addEventListener('click',()=>withSource(async()=>{
   await idbDel();dirHandle=null;folderLabel='';rememberFolderName('');
   clearLoadedFiles();showSavedFolder();fstat('Saved folder removed. Browse to a folder or drop files to continue.','');
@@ -946,22 +1085,27 @@ $('#sourceDrop').addEventListener('drop',e=>{
   if(list.length)withSource(()=>loadFromList(list,true,false));
 });
 async function restoreFolder(){
-  await withSource(async()=>{
-    let mode='';try{mode=localStorage.getItem('fsa_folder_mode')||'';}catch(e){}
-    const h=mode==='none'||mode==='manual'?null:await idbGet();
-    if(!h){
-      try{folderLabel=localStorage.getItem('fsa_folder_name')||'';}catch(e){}
-      showSavedFolder();
-      if(folderLabel){$('#reloadFolder').textContent='Choose folder again';fstat('Last folder: '+folderLabel+'. Browse to reconnect; saved access is not available in this browser.','');}
-      return;
-    }
-    dirHandle=h;folderLabel=h.name;showSavedFolder();
-    const permission=h.queryPermission?await h.queryPermission({mode:'read'}):'granted';
-    $('#reloadFolder').textContent=permission==='granted'?'Reload and run':'Reconnect folder';
-    if(!$('#autoconnect').checked){fstat('Saved folder is ready. Automatic connection is off in Settings.','');return;}
-    if(permission==='granted')await useHandle(h,true);
-    else fstat('Saved folder: '+h.name+'. Click Reconnect folder to allow access and load current files.','');
-  });
+  let mode='';try{mode=localStorage.getItem('fsa_folder_mode')||'';}catch(e){}
+  const h=mode==='none'||mode==='manual'?null:await idbGet();
+  // The page stays usable while this runs, so stop if the user has already loaded something.
+  const userActed=()=>sourceBusy||allocationBusy||picking||PKEYS.some(k=>files[k]);
+  if(userActed()||dirHandle||folderLabel)return;
+  if(!h){
+    try{folderLabel=localStorage.getItem('fsa_folder_name')||'';}catch(e){}
+    showSavedFolder();
+    if(folderLabel){$('#reloadFolder').textContent='Choose folder again';fstat('Last folder: '+folderLabel+'. Browse to reconnect; saved access is not available in this browser.','');}
+    return;
+  }
+  dirHandle=h;folderLabel=h.name;showSavedFolder();
+  $('#reloadFolder').textContent='Reconnect folder';
+  const ask='Saved folder: '+h.name+'. Click Reconnect folder to load current files, or use Browse files.';
+  fstat(ask,'');
+  let permission='prompt';
+  try{permission=h.queryPermission?await limit(h.queryPermission({mode:'read'})):'granted';}catch(e){}
+  if(permission!=='granted'||userActed()||dirHandle!==h)return;
+  $('#reloadFolder').textContent='Reload and run';
+  if(!$('#autoconnect').checked){fstat('Saved folder is ready. Automatic connection is off in Settings.','');return;}
+  await withSource(()=>useHandle(h,true));
 }
 
 async function runAllocation(){
